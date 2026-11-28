@@ -1,3 +1,5 @@
+import json
+
 import streamlit as st
 import numpy as np
 import pandas as pd
@@ -60,24 +62,50 @@ def wavelength_to_rgb(wavelength):
 
 
 
-diameter_control = st.components.v2.component(
-    "quantum_dot_diameter",
+quantum_dot_simulator = st.components.v2.component(
+    "quantum_dot_simulator",
+    isolate_styles=False,
     html="""
-        <div class="diameter-slider">
-            <label for="diameter">Quantum dot diameter</label>
-            <output id="diameter-value" for="diameter"></output>
-            <input id="diameter" type="range" min="3" max="8" step="0.1" value="5">
+        <div class="qd-simulator">
+            <section class="qd-controls" aria-label="Quantum dot controls">
+                <div class="diameter-slider">
+                    <label for="diameter">Quantum dot diameter</label>
+                    <output id="diameter-value" for="diameter"></output>
+                    <input id="diameter" type="range" min="3" max="8" step="0.1" value="5">
+                </div>
+                <div class="qd-stage" role="img">
+                    <div class="qd-dot"></div>
+                </div>
+                <dl class="qd-metrics">
+                    <div><dt>Wavelength</dt><dd id="wavelength"></dd></div>
+                    <div><dt>Transition energy</dt><dd id="energy"></dd></div>
+                </dl>
+            </section>
+            <section class="qd-chart-panel" aria-labelledby="qd-chart-title">
+                <h2 id="qd-chart-title">Diameter vs. wavelength</h2>
+                <div class="qd-chart"></div>
+                <p class="qd-chart-error" role="status" hidden>Could not load the chart. Reload the page to try again.</p>
+            </section>
         </div>
-        <div class="qd-stage" role="img">
-            <div class="qd-dot"></div>
-        </div>
-        <dl class="qd-metrics">
-            <div><dt>Wavelength</dt><dd id="wavelength"></dd></div>
-            <div><dt>Transition energy</dt><dd id="energy"></dd></div>
-        </dl>
     """,
     css="""
-        .diameter-slider {
+        .qd-simulator {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);
+            gap: 1rem;
+            align-items: start;
+        }
+        .qd-simulator .qd-chart-panel { min-width: 0; }
+        .qd-simulator .qd-chart-panel h2 {
+            padding: 0 0 .12rem;
+            font-size: 1.15rem;
+            margin: 0 0 .75rem;
+        }
+        .qd-simulator .qd-chart { min-height: 340px; }
+        @media (max-width: 767px) {
+            .qd-simulator { grid-template-columns: minmax(0, 1fr); }
+        }
+        .qd-simulator .diameter-slider {
             display: grid;
             grid-template-columns: 1fr auto;
             gap: .45rem .75rem;
@@ -85,10 +113,10 @@ diameter_control = st.components.v2.component(
             padding-bottom: .9rem;
             font-size: .875rem;
         }
-        .diameter-slider output, .qd-metrics dd {
+        .qd-simulator .diameter-slider output, .qd-simulator .qd-metrics dd {
             font-variant-numeric: tabular-nums;
         }
-        .diameter-slider input {
+        .qd-simulator .diameter-slider input {
             grid-column: 1 / -1;
             width: 100%;
             margin: 0;
@@ -96,12 +124,12 @@ diameter_control = st.components.v2.component(
             accent-color: var(--st-primary-color, #2c8a5b);
             cursor: pointer;
         }
-        .diameter-slider input:focus-visible {
+        .qd-simulator .diameter-slider input:focus-visible {
             outline: 2px solid #61e6a1;
             outline-offset: 4px;
             border-radius: 4px;
         }
-        .qd-stage {
+        .qd-simulator .qd-stage {
             height: 182px;
             display: grid;
             place-items: center;
@@ -109,7 +137,7 @@ diameter_control = st.components.v2.component(
             border-radius: 12px;
             background: #fff;
         }
-        .qd-dot {
+        .qd-simulator .qd-dot {
             width: var(--diameter);
             aspect-ratio: 1;
             box-sizing: border-box;
@@ -119,21 +147,40 @@ diameter_control = st.components.v2.component(
                 #fff 0%, var(--highlight) 21%, var(--surface) 56%, var(--emission) 100%);
             box-shadow: 0 0 24px var(--halo), 0 0 55px var(--glow);
         }
-        .qd-metrics {
+        .qd-simulator .qd-metrics {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: .75rem;
             margin: .9rem 0 0;
         }
-        .qd-metrics dt {
+        .qd-simulator .qd-metrics dt {
             font-size: .875rem;
         }
-        .qd-metrics dd {
+        .qd-simulator .qd-metrics dd {
             margin: .15rem 0 0;
             font-size: clamp(1.15rem, 2.3vw, 1.55rem);
         }
     """,
     js="""
+        const charts = new WeakMap();
+        let plotlyPromise;
+
+        function loadPlotly() {
+            if (!plotlyPromise) {
+                plotlyPromise = new Promise((resolve, reject) => {
+                    const script = document.createElement("script");
+                    script.src = "https://cdn.plot.ly/plotly-4.1.1.min.js";
+                    script.onload = () => {
+                        if (window.Plotly) resolve(window.Plotly);
+                        else reject(new Error("Plotly was unavailable after loading."));
+                    };
+                    script.onerror = reject;
+                    document.head.appendChild(script);
+                });
+            }
+            return plotlyPromise;
+        }
+
         export default function ({ parentElement, data, setStateValue }) {
             const slider = parentElement.querySelector("#diameter");
             const diameterValue = parentElement.querySelector("#diameter-value");
@@ -141,6 +188,47 @@ diameter_control = st.components.v2.component(
             const energyValue = parentElement.querySelector("#energy");
             const stage = parentElement.querySelector(".qd-stage");
             const dot = parentElement.querySelector(".qd-dot");
+            const chart = parentElement.querySelector(".qd-chart");
+            let chartState = charts.get(chart);
+
+            if (!chartState) {
+                chartState = { frame: null, plotly: null, marker: null };
+                charts.set(chart, chartState);
+                loadPlotly().then(async plotly => {
+                    if (!chart.isConnected) return;
+                    const { diameter, wavelength, color } = chartState.marker;
+                    const [curve, marker] = data.figure.data;
+                    const selectedPoint = {
+                        ...marker,
+                        x: [diameter],
+                        y: [wavelength],
+                        marker: { ...marker.marker, color }
+                    };
+                    await plotly.newPlot(chart, [curve, selectedPoint], data.figure.layout, {
+                        displaylogo: false,
+                        responsive: true
+                    });
+                    chartState.plotly = plotly;
+                    queueMarkerUpdate();
+                }).catch(() => {
+                    chart.hidden = true;
+                    parentElement.querySelector(".qd-chart-error").hidden = false;
+                });
+            }
+
+            function queueMarkerUpdate() {
+                if (!chartState.plotly || chartState.frame !== null) return;
+                chartState.frame = requestAnimationFrame(() => {
+                    chartState.frame = null;
+                    if (!chart.isConnected) return;
+                    const { diameter, wavelength, color } = chartState.marker;
+                    chartState.plotly.restyle(chart, {
+                        x: [[diameter]],
+                        y: [[wavelength]],
+                        "marker.color": [color]
+                    }, [1]);
+                });
+            }
 
             function updatePreview() {
                 const diameter = Number(slider.value);
@@ -164,6 +252,8 @@ diameter_control = st.components.v2.component(
                 dot.style.setProperty("--surface", "rgb(" + surface + ")");
                 dot.style.setProperty("--halo", "rgba(" + emission + ",.7)");
                 dot.style.setProperty("--glow", "rgba(" + emission + ",.38)");
+                chartState.marker = { diameter, wavelength, color: "rgb(" + emission + ")" };
+                queueMarkerUpdate();
             }
 
             slider.value = data.diameter;
@@ -205,10 +295,6 @@ st.markdown(
             font-size: clamp(1.7rem, 4vw, 2.45rem);
             letter-spacing: -.035em;
         }
-        [data-testid="stHeading"] h2 {
-            padding: 0 0 .12rem;
-            font-size: 1.15rem;
-        }
         @media (min-width: 768px) and (max-height: 820px) {
             .stMainBlockContainer, [data-testid="stAppViewContainer"] .block-container {
                 padding-top: 2.6rem;
@@ -222,61 +308,56 @@ st.markdown(
 st.title("Quantum Dot Size vs. Optical Transition")
 st.caption("Adjust the size of a CdSe quantum dot to see how its predicted wavelength changes.")
 
-controls, chart = st.columns([1, 1.75], gap="medium")
+diameters = np.linspace(3, 8, 200).tolist()
+wavelengths = [calculate_transition(size)[1] for size in diameters]
 
-with controls:
-    slider_key = "quantum_dot_slider"
-    selected = st.session_state.get(slider_key, {}).get("diameter", 5.0)
-    selection = diameter_control(
-        data={"diameter": selected, "samples": diameter_samples()},
-        default={"diameter": selected},
-        key=slider_key,
-        on_diameter_change=lambda: None,
+fig = go.Figure()
+fig.add_trace(
+    go.Scatter(
+        x=diameters,
+        y=wavelengths,
+        mode="lines",
+        name="Brus model",
+        line=dict(color="#61e6a1", width=3),
+        hovertemplate="%{x:.2f} nm diameter<br>%{y:.1f} nm wavelength<extra></extra>",
     )
-    diameter = selection.diameter
-    energy, wavelength = calculate_transition(diameter)
-    red, green, blue = wavelength_to_rgb(wavelength)
-    color = f"rgb({red},{green},{blue})"
+)
+fig.add_trace(
+    go.Scatter(
+        x=[],
+        y=[],
+        mode="markers",
+        marker=dict(size=15, line=dict(width=2, color="white")),
+        name="Selected quantum dot",
+        hovertemplate="%{x:.1f} nm diameter<br>%{y:.1f} nm wavelength<extra>Selected</extra>",
+    )
+)
+fig.update_layout(
+    template="plotly_dark",
+    height=340,
+    margin=dict(l=12, r=18, t=12, b=10),
+    paper_bgcolor="#0d1728",
+    plot_bgcolor="#0d1728",
+    font=dict(color="#f7f9fc"),
+    showlegend=False,
+)
+fig.update_xaxes(title="Diameter (nm)", gridcolor="#2b374c", automargin=True)
+fig.update_yaxes(title="Wavelength (nm)", gridcolor="#2b374c", automargin=True)
 
-with chart:
-    st.subheader("Diameter vs. wavelength")
-
-    diameters = np.linspace(3, 8, 200)
-    wavelengths = [calculate_transition(size)[1] for size in diameters]
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(
-            x=diameters,
-            y=wavelengths,
-            mode="lines",
-            name="Brus model",
-            line=dict(color="#61e6a1", width=3),
-            hovertemplate="%{x:.2f} nm diameter<br>%{y:.1f} nm wavelength<extra></extra>",
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=[diameter],
-            y=[wavelength],
-            mode="markers",
-            marker=dict(size=15, color=color, line=dict(width=2, color="white")),
-            name="Selected quantum dot",
-            hovertemplate="%{x:.1f} nm diameter<br>%{y:.1f} nm wavelength<extra>Selected</extra>",
-        )
-    )
-    fig.update_layout(
-        template="plotly_dark",
-        height=340,
-        margin=dict(l=12, r=18, t=12, b=10),
-        paper_bgcolor="#0d1728",
-        plot_bgcolor="#0d1728",
-        font=dict(color="#f7f9fc"),
-        showlegend=False,
-    )
-    fig.update_xaxes(title="Diameter (nm)", gridcolor="#2b374c", automargin=True)
-    fig.update_yaxes(title="Wavelength (nm)", gridcolor="#2b374c", automargin=True)
-    st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False}, theme=None)
+slider_key = "quantum_dot_slider"
+selected = st.session_state.get(slider_key, {}).get("diameter", 5.0)
+selection = quantum_dot_simulator(
+    data={
+        "diameter": selected,
+        "samples": diameter_samples(),
+        "figure": json.loads(fig.to_json()),
+    },
+    default={"diameter": selected},
+    key=slider_key,
+    on_diameter_change=lambda: None,
+)
+diameter = selection.diameter
+energy, wavelength = calculate_transition(diameter)
 
 if "measurements" not in st.session_state:
     st.session_state.measurements = []
