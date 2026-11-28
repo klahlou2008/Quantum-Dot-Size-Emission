@@ -83,13 +83,13 @@ st.markdown(
             place-items: center;
             overflow: hidden;
             border-radius: 12px;
-            background: radial-gradient(ellipse at center, #222d47 0%, #101829 70%);
+            background: #ffffff;
         }
         .qd-dot {
             width: var(--diameter);
             aspect-ratio: 1;
             border-radius: 50%;
-            border: 1px solid rgba(255, 255, 255, .48);
+            border: 1px solid rgba(13, 23, 40, .25);
             background: radial-gradient(circle at 34% 29%,
                 #fff 0%, var(--highlight) 21%, var(--surface) 56%, var(--emission) 100%);
             box-shadow: 0 0 24px var(--halo), 0 0 55px var(--glow);
@@ -160,7 +160,7 @@ with chart:
             y=wavelengths,
             mode="lines",
             name="Brus model",
-            line=dict(color="#8faaff", width=3),
+            line=dict(color="#61e6a1", width=3),
             hovertemplate="%{x:.2f} nm diameter<br>%{y:.1f} nm wavelength<extra></extra>",
         )
     )
@@ -178,13 +178,13 @@ with chart:
         template="plotly_dark",
         height=340,
         margin=dict(l=12, r=18, t=12, b=10),
-        paper_bgcolor="#101829",
-        plot_bgcolor="#101829",
-        font=dict(color="#dfe8ff"),
+        paper_bgcolor="#0d1728",
+        plot_bgcolor="#0d1728",
+        font=dict(color="#f7f9fc"),
         showlegend=False,
     )
-    fig.update_xaxes(title="Diameter (nm)", gridcolor="#2a3650", automargin=True)
-    fig.update_yaxes(title="Wavelength (nm)", gridcolor="#2a3650", automargin=True)
+    fig.update_xaxes(title="Diameter (nm)", gridcolor="#2b374c", automargin=True)
+    fig.update_yaxes(title="Wavelength (nm)", gridcolor="#2b374c", automargin=True)
     st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False}, theme=None)
 
 if "measurements" not in st.session_state:
